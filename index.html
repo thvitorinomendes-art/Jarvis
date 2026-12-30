@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d1b23">
+<title>Jarvis</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:#0d1b23;color:#e5f0f4;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+main{height:100%;max-width:640px;margin:auto;display:flex;flex-direction:column;gap:10px;padding:12px}
+button,input,select{font:inherit;color:#e5f0f4;background:#162933;border:1px solid #274250;border-radius:10px;padding:10px}
+.go{background:#4fd1e0;color:#06232b}.row{display:flex;gap:8px}.row>input,.row>select{flex:1;min-width:0}
+#log{flex:1;overflow-y:auto}.m{white-space:pre-wrap;overflow-wrap:anywhere;background:#162933;padding:10px 14px;border-radius:14px;margin-bottom:8px}
+.u{background:#0b7285}#tasks{max-height:25%;overflow-y:auto}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div class="row"><select id="voz" aria-label="Voz"></select><button id="cfg">Chave</button></div>
+<div class="row" id="chave" hidden><input id="key" type="password" placeholder="Cole sua chave de API"><button id="salvar">Salvar</button></div>
+<div id="log" aria-live="polite"></div>
+<div id="tasks"></div>
+<button class="go" id="mic">Tocar para falar</button>
+<div class="row" id="digitar" hidden><input id="txt" placeholder="Digite sua mensagem"><button id="send">Enviar</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const get=(k,f)=>{try{return JSON.parse(localStorage.getItem(k))??f}catch(e){return f}};
+const set=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let tasks=get('t',[]),hist=[],busy=false;
+function bubble(t,u){const d=document.createElement('div');d.className='m'+(u?' u':'');d.textContent=t;$('log').append(d);$('log').scrollTop=1e9;return d}
+function render(){$('tasks').textContent=tasks.map(t=>(t.ok?'✅ ':'⬜ ')+t.t).join('\n');$('tasks').style.whiteSpace='pre-wrap'}
+const tool=(name,description,prop)=>({name,description,input_schema:{type:'object',properties:{[prop]:{type:'string'}},required:[prop]}});
+const tools=[tool('adicionar','Adiciona uma tarefa','texto'),tool('concluir','Conclui uma tarefa pelo id','id'),tool('apagar','Apaga uma tarefa pelo id','id')];
+function run(n,i){
+ if(n==='adicionar')tasks.push({id:String(Date.now()+Math.random()),t:i.texto,ok:false});
+ else{const t=tasks.find(a=>a.id===i.id);if(!t)return'tarefa não encontrada';if(n==='concluir')t.ok=true;else tasks=tasks.filter(a=>a!==t)}
+ set('t',tasks);render();return'ok'}
+async function api(messages){
+ const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':get('k',''),'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+ body:JSON.stringify({model:'claude-haiku-5-5',max_tokens:2000,tools,messages,system:'Você é Jarvis, um assistente pessoal. Responda em português do Brasil, curto, sem markdown. Você não cria alarmes nem envia mensagens. Agora: '+new Date().toLocaleString('pt-BR')+'. Tarefas: '+JSON.stringify(tasks)})});
+ if(!r.ok)throw r.status;return r.json()}
+function falar(t){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t),v=speechSynthesis.getVoices().find(a=>a.voiceURI===$('voz').value);u.lang='pt-BR';if(v)u.voice=v;speechSynthesis.speak(u)}
+async function enviar(q){
+ if(!q||busy)return;
+ if(!get('k','')){$('chave').hidden=false;bubble('Primeiro salve sua chave de API.');return}
+ busy=true;bubble(q,true);const out=bubble('Pensando…');
+ const msgs=[...hist,{role:'user',content:q}];
+ try{let r;
+  for(let n=0;n<5;n++){r=await api(msgs);if(r.stop_reason!=='tool_use')break;
+   msgs.push({role:'assistant',content:r.content},{role:'user',content:r.content.filter(b=>b.type==='tool_use').map(b=>({type:'tool_result',tool_use_id:b.id,content:run(b.name,b.input)}))})}
+  const t=r.content.filter(b=>b.type==='text').map(b=>b.text).join('')||'Feito.';
+  out.textContent=t;hist.push({role:'user',content:q},{role:'assistant',content:t});hist=hist.slice(-12);if(window.speechSynthesis)falar(t)}
+ catch(e){out.textContent=e===401?'Chave inválida. Toque em Chave e cole de novo.':'Não consegui responder ('+e+'). Tente novamente.'}
+ busy=false}
+$('cfg').onclick=()=>$('chave').hidden=!$('chave').hidden;
+$('salvar').onclick=()=>{set('k',$('key').value.trim());$('key').value='';$('chave').hidden=true;bubble('Chave salva neste aparelho.')};
+$('send').onclick=()=>{enviar($('txt').value.trim());$('txt').value=''};
+function semVoz(){$('mic').hidden=true;$('digitar').hidden=false}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){const rec=new SR();rec.lang='pt-BR';
+ rec.onresult=e=>enviar(e.results[0][0].transcript);
+ rec.onend=()=>$('mic').textContent='Tocar para falar';
+ rec.onerror=e=>{if(['not-allowed','audio-capture','service-not-allowed'].includes(e.error))semVoz()};
+ $('mic').onclick=()=>{if(busy)return;if(window.speechSynthesis)speechSynthesis.cancel();try{rec.start();$('mic').textContent='Ouvindo…'}catch(e){}}
+}else semVoz();
+function vozes(){const a=$('voz').value||get('v','');$('voz').textContent='';speechSynthesis.getVoices().filter(v=>/^pt/i.test(v.lang)).forEach(v=>$('voz').add(new Option(v.name,v.voiceURI)));if([...$('voz').options].some(o=>o.value===a))$('voz').value=a}
+if(window.speechSynthesis){vozes();speechSynthesis.onvoiceschanged=vozes;$('voz').onchange=()=>{set('v',$('voz').value);falar('Olá, eu sou o Jarvis.')}}
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+render();bubble('Olá! Sou o Jarvis. Como posso ajudar?');if(!get('k',''))$('chave').hidden=false;
+</script>
+</body>
+</html>
